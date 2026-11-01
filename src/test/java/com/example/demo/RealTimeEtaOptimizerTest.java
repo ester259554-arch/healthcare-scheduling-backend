@@ -36,7 +36,7 @@ public class RealTimeEtaOptimizerTest {
     }
 
     /**
-     * תרחיש 1: פערי זמנים אלסטיים (20 דק' מול 40 דק') + שמירה על דייקן ב-11:00
+     * Scenario 1: elastic gaps (20 min vs 40 min) while protecting the punctual 11:00 patient.
      */
     @Test
     void testElasticDurationSwap_20mVs40m() {
@@ -47,9 +47,9 @@ public class RealTimeEtaOptimizerTest {
         Appointment p3 = withId(3L, 101L, "Patient C (20m - Punctual)", base.withHour(11).withMinute(0), base.withHour(11).withMinute(20));
 
         Map<Long, LocalDateTime> etas = new HashMap<>();
-        etas.put(1L, base.withHour(10).withMinute(35)); // מאחר ב-35 דקות (יגיע ב-10:35)
-        etas.put(2L, base.withHour(9).withMinute(55));  // הקדים (נמצא כבר מ-09:55)
-        etas.put(3L, base.withHour(11).withMinute(0));  // דייקן (מגיע בדיוק ב-11:00)
+        etas.put(1L, base.withHour(10).withMinute(35)); // 35 minutes late (arrives 10:35)
+        etas.put(2L, base.withHour(9).withMinute(55));  // early (already present from 09:55)
+        etas.put(3L, base.withHour(11).withMinute(0));  // punctual (arrives exactly at 11:00)
 
         List<RescheduledSlot> result = optimizer.optimizeWindow(
                 List.of(p1, p2, p3), etas, base.withHour(11).withMinute(20)
@@ -57,23 +57,23 @@ public class RealTimeEtaOptimizerTest {
 
         printScenario("SCENARIO 1: Elastic 20m vs 40m Swap", result, etas);
 
-        // אימות: מטופל ב' (40 דק') הוקדם ל-10:00-10:40
+        // patient B (40 min) is pulled forward to 10:00-10:40
         assertEquals(2L, result.get(0).appointment().getId());
         assertEquals(base.withHour(10).withMinute(0), result.get(0).newStart());
         assertEquals(base.withHour(10).withMinute(40), result.get(0).newEnd());
 
-        // אימות: מטופל א' (20 דק') שובץ ל-10:40-11:00 (אחרי שהגיע ב-10:35)
+        // patient A (20 min) is placed at 10:40-11:00, after arriving at 10:35
         assertEquals(1L, result.get(1).appointment().getId());
         assertEquals(base.withHour(10).withMinute(40), result.get(1).newStart());
         assertEquals(base.withHour(11).withMinute(0), result.get(1).newEnd());
 
-        // אימות: מטופל ג' הדייקן נכנס ב-11:00 על השנייה בלי להיפגע!
+        // punctual patient C starts at exactly 11:00, untouched
         assertEquals(3L, result.get(2).appointment().getId());
         assertEquals(base.withHour(11).withMinute(0), result.get(2).newStart());
     }
 
     /**
-     * תרחיש 2: מקרה קצה - חסימת תור של 40 דק' מלהקדים אם הוא ידרוס מטופל דייקן באמצע!
+     * Scenario 2 (edge case): a 40-minute early patient must not be pulled forward if it would overrun a punctual patient.
      */
     @Test
     void testPunctualShield_Blocks40mFromCrushingPunctualPatient() {
@@ -84,9 +84,9 @@ public class RealTimeEtaOptimizerTest {
         Appointment p3 = withId(3L, 101L, "Patient C (40m - Early)", base.withHour(10).withMinute(40), base.withHour(11).withMinute(20));
 
         Map<Long, LocalDateTime> etas = new HashMap<>();
-        etas.put(1L, base.withHour(10).withMinute(25)); // מאחר ל-10:25
-        etas.put(2L, base.withHour(10).withMinute(20)); // מגיע בדיוק ב-10:20 (לא הקדים!)
-        etas.put(3L, base.withHour(9).withMinute(55));  // תור של 40 דק' שהקדים ל-09:55
+        etas.put(1L, base.withHour(10).withMinute(25)); // late, arrives 10:25
+        etas.put(2L, base.withHour(10).withMinute(20)); // arrives exactly at 10:20 (not early)
+        etas.put(3L, base.withHour(9).withMinute(55));  // 40-minute appointment, arrived early at 09:55
 
         List<RescheduledSlot> result = optimizer.optimizeWindow(
                 List.of(p1, p2, p3), etas, base.withHour(11).withMinute(20)
@@ -94,7 +94,7 @@ public class RealTimeEtaOptimizerTest {
 
         printScenario("SCENARIO 2: Punctual Shield (Preventing 40m Block from Crushing 10:20 Punctual Patient)", result, etas);
 
-        // אימות שכל המטופלים הדייקנים (B ו-C) לא נדחו אפילו בדקה אחת אחרי השעה המקורית שלהם!
+        // no punctual patient (B and C) starts even one minute after their original time
         for (RescheduledSlot slot : result) {
             if (!slot.wasMovedToWaitlist() && slot.delayMinutes() == 0) {
                 assertFalse(slot.newStart().isAfter(slot.oldStart()),
@@ -104,7 +104,7 @@ public class RealTimeEtaOptimizerTest {
     }
 
     /**
-     * תרחיש 3: פקק תנועה מרובה משתתפים (6 מטופלים: 3 מאחרים בגדלים שונים, 2 מקדימים, ודייקנית אחת)
+     * Scenario 3: multi-patient traffic jam (6 patients: 3 late by different amounts, 2 early, 1 punctual).
      */
     @Test
     void testMultiLateTrafficJam_6PatientsMixedDurations() {
@@ -118,12 +118,12 @@ public class RealTimeEtaOptimizerTest {
         Appointment p6 = withId(6L, 101L, "6. Noa (30m - Punctual)", base.withHour(11).withMinute(0), base.withHour(11).withMinute(30));
 
         Map<Long, LocalDateTime> etas = new HashMap<>();
-        etas.put(1L, base.withHour(9).withMinute(15));  // דני (09:00): מאחר ב-15 דק' -> יגיע ב-09:15
-        etas.put(2L, base.withHour(9).withMinute(55));  // מיכל (09:20): מאחרת ב-35 דק' -> תגיע ב-09:55
-        etas.put(3L, base.withHour(9).withMinute(0));   // יוסי (09:40): הקדים ל-09:00
-        etas.put(4L, base.withHour(10).withMinute(15)); // רונית (10:00, 40 דק'): מאחרת ב-15 דק' -> תגיע ב-10:15
-        etas.put(5L, base.withHour(9).withMinute(35));  // עומר (10:40): הקדים ל-09:35
-        etas.put(6L, base.withHour(11).withMinute(0));  // נועה (11:00, 30 דק'): דייקנית על הדקה -> 11:00
+        etas.put(1L, base.withHour(9).withMinute(15));  // Danny (09:00): 15 min late -> arrives 09:15
+        etas.put(2L, base.withHour(9).withMinute(55));  // Michal (09:20): 35 min late -> arrives 09:55
+        etas.put(3L, base.withHour(9).withMinute(0));   // Yossi (09:40): early, arrives 09:00
+        etas.put(4L, base.withHour(10).withMinute(15)); // Ronit (10:00, 40 min): 15 min late -> arrives 10:15
+        etas.put(5L, base.withHour(9).withMinute(35));  // Omer (10:40): early, arrives 09:35
+        etas.put(6L, base.withHour(11).withMinute(0));  // Noa (11:00, 30 min): punctual -> 11:00
 
         List<RescheduledSlot> result = optimizer.optimizeWindow(
                 List.of(p1, p2, p3, p4, p5, p6), etas, base.withHour(11).withMinute(30)
@@ -131,41 +131,41 @@ public class RealTimeEtaOptimizerTest {
 
         printScenario("SCENARIO 3: 6-Patient Traffic Jam (Multi-Late + Variable Durations 20m/30m/40m)", result, etas);
 
-        // 1. יוסי שהקדים ל-09:00 נכנס ראשון ב-09:00-09:20 (0 זמן מת לרופא)
+        // 1. Yossi (early, 09:00) goes first at 09:00-09:20 (zero doctor idle time)
         assertEquals(3L, result.get(0).appointment().getId());
         assertEquals(base.withHour(9).withMinute(0), result.get(0).newStart());
 
-        // 2. דני (שאיחר רק ב-15 דק' ל-09:15) נכנס ב-09:20-09:40 לפני מיכל (שאיחרה ב-35 דק')!
+        // 2. Danny (only 15 min late) goes at 09:20-09:40, before Michal (35 min late)
         assertEquals(1L, result.get(1).appointment().getId());
         assertEquals(base.withHour(9).withMinute(20), result.get(1).newStart());
 
-        // 3. עומר (שהקדים ל-09:35) ממלא את החור של 09:40-10:00
+        // 3. Omer (early, 09:35) fills the 09:40-10:00 gap
         assertEquals(5L, result.get(2).appointment().getId());
         assertEquals(base.withHour(9).withMinute(40), result.get(2).newStart());
 
-        // 4. מיכל (שהגיעה ב-09:55) נכנסת ב-10:00-10:20
+        // 4. Michal (arrived 09:55) goes at 10:00-10:20
         assertEquals(2L, result.get(3).appointment().getId());
         assertEquals(base.withHour(10).withMinute(0), result.get(3).newStart());
 
-        // 5. רונית (תור ארוך של 40 דק', הגיעה ב-10:15) נכנסת ב-10:20-11:00
+        // 5. Ronit (long 40-min slot, arrived 10:15) goes at 10:20-11:00
         assertEquals(4L, result.get(4).appointment().getId());
         assertEquals(base.withHour(10).withMinute(20), result.get(4).newStart());
         assertEquals(base.withHour(11).withMinute(0), result.get(4).newEnd());
 
-        // 6. נועה הדייקנית נכנסת ב-11:00-11:30 בדיוק על השנייה!
+        // 6. Noa, the punctual patient, starts at exactly 11:00-11:30
         assertEquals(6L, result.get(5).appointment().getId());
         assertEquals(base.withHour(11).withMinute(0), result.get(5).newStart());
     }
 
     /**
-     * תרחיש 4: אינטגרציה מלאה מול ה-Service, מסד הנתונים וה-PriorityQueue במקרה של איחור קטלני
+     * Scenario 4: full integration with the service, the database and the PriorityQueue for an extreme delay.
      */
     @Test
     void testDatabaseIntegrationAndExtremeOverflowToWaitlist() {
         LocalDateTime base = LocalDateTime.of(2026, 10, 26, 0, 0);
         Long doctorId = 777L;
 
-        // שמירת 3 תורים אמיתיים במסד הנתונים
+        // persist 3 real appointments
         Appointment saved1 = appointmentService.scheduleAppointment(
                 new Appointment(doctorId, "Extreme Late Patient (20m)", base.withHour(10).withMinute(0), base.withHour(10).withMinute(20))
         );
@@ -176,7 +176,7 @@ public class RealTimeEtaOptimizerTest {
                 new Appointment(doctorId, "Next Window Anchor (20m)", base.withHour(12).withMinute(0), base.withHour(12).withMinute(20))
         );
 
-        // המטופל של 10:00 מדווח שיגיע רק ב-12:15 (איחור קטלני של שעתיים ורבע שחוצה את גבול החלון!)
+        // the 10:00 patient reports arriving only at 12:15 (2h15m late, beyond the window boundary)
         List<RescheduledSlot> plan = appointmentService.reportPatientEta(
                 saved1.getId(), base.withHour(12).withMinute(15), 5
         );
@@ -185,7 +185,7 @@ public class RealTimeEtaOptimizerTest {
                 saved1.getId(), base.withHour(12).withMinute(15)
         ));
 
-        // אימות שהמאחר הקיצוני הועבר אוטומטית לתור העדיפויות (Waitlist) של הרופא
+        // the extreme latecomer was automatically moved to the doctor's priority waitlist
         assertEquals(1, appointmentService.getWaitlistSize(doctorId));
         assertNotNull(saved2.getId());
         assertNotNull(saved3.getId());

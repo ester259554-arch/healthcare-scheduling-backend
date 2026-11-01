@@ -47,7 +47,7 @@ public class Appointment {
     )
     private LocalDateTime endTime;
 
-    // שדות הזיכרון הפנימיים נשארים מוסתרים לחלוטין מ-Swagger ומ-JSON
+    // Internal optimizer bookkeeping - hidden from both the JSON API and the Swagger schema.
     @JsonIgnore
     private LocalDateTime originalStartTime;
 

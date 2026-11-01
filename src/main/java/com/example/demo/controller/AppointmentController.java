@@ -4,7 +4,6 @@ import com.example.demo.model.Appointment;
 import com.example.demo.model.WaitlistEntry;
 import com.example.demo.service.AppointmentService;
 import com.example.demo.util.RealTimeEtaOptimizer.RescheduledSlot;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -12,11 +11,17 @@ import org.springframework.web.bind.annotation.*;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
 
+/**
+ * REST API. Error handling is centralised in
+ * {@link com.example.demo.exception.GlobalExceptionHandler}, so handlers contain only the happy path.
+ */
 @RestController
 @RequestMapping("/api/appointments")
 public class AppointmentController {
+
+    private static final DateTimeFormatter ETA_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm");
 
     private final AppointmentService service;
 
@@ -24,19 +29,10 @@ public class AppointmentController {
         this.service = service;
     }
 
+    /** 201 Created | 400 invalid input | 409 overlapping slot. */
     @PostMapping
-    public ResponseEntity<?> createAppointment(@RequestBody Appointment appointment) {
-        try {
-            Appointment scheduled = service.scheduleAppointment(appointment);
-            return new ResponseEntity<>(scheduled, HttpStatus.CREATED);
-        } catch (IllegalArgumentException | IllegalStateException e) {
-            // נתפס על ידי ה-Interval Tree (התנגשות טווחים)
-            return ResponseEntity.status(HttpStatus.CONFLICT).body(e.getMessage());
-        } catch (DataIntegrityViolationException e) {
-            // נתפס על ידי ה-Database Unique Constraint (לחיצה באותה מילי-שנייה)
-            return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body("התור נתפס כרגע על ידי משתמש אחר, אנא בחר מועד אחר.");
-        }
+    public ResponseEntity<Appointment> createAppointment(@RequestBody Appointment appointment) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.scheduleAppointment(appointment));
     }
 
     @GetMapping
@@ -44,40 +40,35 @@ public class AppointmentController {
         return service.getAllAppointments();
     }
 
-    // הוספת מטופל לרשימת ההמתנה (PriorityQueue)
+    /** Adds a patient to the doctor's priority waitlist. 201 | 400 | 409 duplicate. */
     @PostMapping("/waitlist")
-    public ResponseEntity<String> addToWaitlist(@RequestBody WaitlistEntry entry) {
+    public ResponseEntity<Map<String, Object>> addToWaitlist(@RequestBody WaitlistEntry entry) {
         service.addToWaitlist(entry);
-        return ResponseEntity.status(HttpStatus.CREATED)
-                .body("Patient added to priority waitlist. Current queue size: " + service.getWaitlistSize(entry.getDoctorId()));
+        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of(
+                "message", "Patient added to priority waitlist",
+                "queueSize", service.getWaitlistSize(entry.getDoctorId())));
     }
 
-    // ביטול תור ושיבוץ אוטומטי של הממתין הדחוף ביותר
+    /** The doctor's waitlist, highest priority first. */
+    @GetMapping("/waitlist/{doctorId}")
+    public List<WaitlistEntry> getWaitlist(@PathVariable Long doctorId) {
+        return service.getWaitlist(doctorId);
+    }
+
+    /** 200 with the reassigned appointment | 204 no reassignment | 404 unknown id. */
     @DeleteMapping("/{id}")
-    public ResponseEntity<?> cancelAppointment(@PathVariable Long id) {
-        try {
-            Optional<Appointment> reassigned = service.cancelAppointment(id);
-            if (reassigned.isPresent()) {
-                return ResponseEntity.ok(reassigned.get());
-            }
-            return ResponseEntity.noContent().build();
-        } catch (IllegalArgumentException e) {
-            // תפיסת שגיאה במקרה שהתור לא נמצא והחזרת סטטוס 404
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(e.getMessage());
-        }
+    public ResponseEntity<Appointment> cancelAppointment(@PathVariable Long id) {
+        return service.cancelAppointment(id)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.noContent().build());
     }
 
-    // דיווח ETA בזמן אמת והרצת אלגוריתם האופטימיזציה האלסטי
+    /** Reports a real-time ETA (format yyyy-MM-dd'T'HH:mm) and returns the re-optimised window. */
     @PostMapping("/{id}/eta")
-    public ResponseEntity<List<RescheduledSlot>> reportEta(
-        @PathVariable Long id,
-        @RequestParam String estimatedArrival,
-        @RequestParam(defaultValue = "3") int urgencyIfWaitlisted) {
-    
-        // המרה ל-LocalDateTime בתוך הפונקציה (מותאם לשעות ודקות בלבד, ללא שניות)
-        LocalDateTime parsedArrival = LocalDateTime.parse(estimatedArrival, DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"));
-        
-        List<RescheduledSlot> updatedSchedule = service.reportPatientEta(id, parsedArrival, urgencyIfWaitlisted);
-        return ResponseEntity.ok(updatedSchedule);
+    public List<RescheduledSlot> reportEta(@PathVariable Long id,
+                                           @RequestParam String estimatedArrival,
+                                           @RequestParam(defaultValue = "3") int urgencyIfWaitlisted) {
+        LocalDateTime eta = LocalDateTime.parse(estimatedArrival, ETA_FORMAT); // 400 on bad format
+        return service.reportPatientEta(id, eta, urgencyIfWaitlisted);
     }
 }
