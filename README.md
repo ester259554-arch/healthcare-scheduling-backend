@@ -1,65 +1,65 @@
-# 🏥 Smart Elastic Appointment Scheduling Engine
+# Real-Time Appointment Scheduling Engine
 
-> 🔍 **Interactive API Documentation:** This project features a built-in **Swagger UI** for real-time testing of all REST endpoints. *(Available locally at `/swagger-ui/index.html`)*
+A Spring Boot (Java 21) backend service for clinic appointment scheduling, designed to handle real-time arrival updates (ETAs) and minimize doctor idle time while maintaining strict thread safety and data consistency.
 
-Advanced enterprise-grade **Spring Boot** backend system for intelligent doctor schedule optimization, real-time ETA management, and minimization of physician idle time under strict concurrency constraints.
-
----
-
-## 🎯 The Engineering & Business Problem
-Traditional appointment systems treat doctor schedules as rigid, static blocks. While clinical operations strictly value punctuality—and this system is not designed to normalize patient tardiness—real-world disruptions (traffic, emergencies, transit delays) are statistically inevitable. Ignoring them in software design leads to two systemic failures:
-1. **Physician Idle Time:** Doctors sit completely idle waiting for delayed patients while other patients are already in the waiting room.
-2. **Cascading Delays:** Subsequent appointments get pushed back in a domino effect, unfairly penalizing punctual patients.
-
-Instead of relying on static schedules that break under real-world friction, this system implements a **Real-Time Elastic Scheduling Engine (`RealTimeEtaOptimizer`)**. Upon receiving live ETA updates (delays or early arrivals), the engine dynamically recalculates the active time window while strictly enforcing two ironclad business constraints:
-- **Punctuality Protection:** A patient who arrives on time (or early) will *never* be penalized or pushed past their original appointment slot (`actualStart <= originalStart`).
-- **Physical Availability Constraint:** The system will *never* advance an appointment for a patient who has not physically checked in (`actualStart >= max(cursorTime, reportedEta)`).
+> **Interactive API Documentation:** Built-in Swagger UI is available locally at `/swagger-ui/index.html` for testing all REST endpoints.
 
 ---
 
-## 🧠 Architecture, Algorithms & System Design Decisions
+## 🎯 Problem & Core Constraints
 
-### 1. Elastic Scheduling Algorithm (`Branch-and-Bound` with Asymmetric Cost Function)
-Rather than performing naive 1-to-1 slot swaps or relying on a greedy heuristic that might squeeze a slot into a gap and break downstream constraints, the engine executes a multi-variable state-space search (**Branch-and-Bound with Early Pruning**) across the entire active window:
-- **Combinatorial Evaluation & Smart Gap Filling:** The algorithm evaluates appointment durations, exact arrival timestamps, and downstream ripple effects before committing to a schedule. For example, if Patient A (30-min slot at 10:00) is delayed to 10:10, and Patient B (10-min slot at 10:30) checks in early at 09:59, the cost function heavily penalizes physician idleness ($120.0$ points/min) while rewarding early slot utilization ($-5.0$ points). Recognizing that Patient B's 10-minute duration fits seamlessly into the newly created 10-minute gap without delaying Patient A's 10:10 arrival, the engine reorders them: Patient B is seen at 10:00–10:10, and Patient A immediately follows at 10:10–10:40. **Result: Zero physician idle time and zero downstream disruption.**
-- **Multi-Patient Delay Resolution & Magnitude Weighing:** When multiple patients report delays simultaneously, a hyperbolic penalty function evaluates the exact magnitude of each delay relative to slot durations. Minor delays (e.g., 5 minutes) are prioritized and kept anchored as close as possible to their original times, whereas severe delays that mathematically cannot fit into any valid permutation without violating a punctual patient's slot are automatically isolated and offloaded to a prioritized waitlist.
+Standard scheduling systems treat appointments as rigid blocks. When a patient is delayed or arrives early, static schedules either leave the doctor idle or create a domino effect of delays for subsequent patients.
 
-### 2. Robust Priority Waitlist (Invariant-Preserving Heap Design)
-To prevent heap corruption in Java's `PriorityQueue` caused by dynamic, time-shifting values, priority scoring utilizes a **mathematically provable invariant time-anchor**:
-- Each clinical urgency step is mapped to an equivalent deterministic waiting baseline (e.g., 400 minutes).
-- This guarantees monotonic consistency: the heap ordering remains stable over time without requiring expensive $O(N \log N)$ re-indexing sweeps on every tick.
-
-### 3. Dual-Layer TOCTOU Race Condition Protection
-When two concurrent requests attempt to book the exact same doctor slot within the same millisecond, in-memory checks alone fail due to Time-Of-Check to Time-Of-Use (TOCTOU) race conditions. The system implements defense-in-depth:
-1. **Self-Balancing In-Memory Layer (`Augmented AVL IntervalTree`):** A custom self-balancing AVL Interval Tree guaranteeing strict worst-case $O(\log N)$ search, insertion, and deletion complexity. Unlike naive BST interval trees that degenerate into $O(N)$ linked lists when appointments are inserted chronologically, rotations automatically maintain height balance while maintaining subtree subtree maximums (`maxEnd`).
-2. **Database Layer (`@UniqueConstraint`):** Atomic composite unique index on `(doctorId, startTime)`. If two concurrent threads bypass the in-memory tree at the exact same millisecond, the database engine atomically blocks the second write, throwing a `DataIntegrityViolationException` cleanly translated into an HTTP `409 Conflict`.
-
-### 4. Per-Doctor Concurrency Control (`Lock Striping`)
-To avoid global locking bottlenecks (`synchronized`), the service implements **Lock Striping** via a `ConcurrentHashMap<Long, ReentrantLock>` utilizing fair reentrant locks (`fair = true`). Each doctor's schedule is governed by an isolated lock, enabling high-throughput parallel processing across different doctors while guaranteeing strict thread safety within any single calendar.
-
-### 5. Hibernate Write-Behind Synchronization (`Two-Phase Update` & `flush()`)
-Within `@Transactional` boundaries, Hibernate queues SQL statements in a strict order (`INSERT`, `UPDATE`, `DELETE`). To prevent unique constraint collisions when swapping slots or immediately assigning a waitlisted patient into a newly canceled slot, the system executes a deterministic two-phase update paired with explicit `flush()` calls to enforce transactional integrity at the database layer.
+This engine dynamically recalculates the active schedule window upon receiving real-time ETA updates, while enforcing two strict rules:
+* **Punctuality Protection:** A patient who arrives on time (or early) is never pushed past their originally scheduled slot (`actualStart <= originalStart`).
+* **Physical Availability:** An appointment is never moved earlier than the patient's actual check-in / reported arrival time (`actualStart >= max(currentTime, reportedEta)`).
 
 ---
 
-## 🚀 REST API Endpoints (Swagger UI)
+## 🧠 Architecture & Technical Design
+
+### 1. Dynamic Window Optimization (`RealTimeEtaOptimizer`)
+Rather than performing simple 1-to-1 slot swaps, the optimizer evaluates combinations of valid schedules within the active time window around the updated appointment:
+* **Gap Utilization:** If a delayed patient leaves an open gap and a subsequent patient checks in early enough to fit into that gap without delaying anyone else, the engine reorders them to eliminate doctor idle time.
+* **Delay Handling & Waitlist Overflow:** Minor delays are absorbed where possible without violating punctual patients' slots. If a severe delay cannot fit into the window without breaking scheduling rules, the appointment is safely moved to a prioritized waitlist so the rest of the schedule stays on track.
+
+### 2. Prioritized Waitlist (`PriorityQueue`)
+Waiting patients are managed in a priority heap ordered by clinical urgency and waiting time. To keep heap ordering consistent without re-indexing the entire queue as time passes, priority scores are anchored to a deterministic baseline offset.
+
+### 3. Two-Layer Overlap Prevention
+To prevent double-booking when concurrent requests target the same time window:
+* **In-Memory Check (AVL Interval Tree):** Before writing to the database, existing appointments for the doctor are loaded into a self-balancing AVL Interval Tree to detect overlapping intervals in $O(\log N)$ time.
+* **Database Constraint (`@UniqueConstraint`):** A composite unique index on `(doctorId, startTime)` acts as a database-level safeguard against concurrent race conditions, returning an `HTTP 409 Conflict` if a duplicate slot is attempted.
+
+### 4. Per-Doctor Concurrency Control (Lock Striping)
+Instead of a global lock that blocks the entire application, the service maintains a `ConcurrentHashMap<Long, ReentrantLock>` with fair locks (`fair = true`) per doctor:
+* Requests for different doctors execute in parallel.
+* Requests for the same doctor are serialized, acquiring the lock **before** the database transaction begins and releasing it only **after** the transaction commits. This prevents stale reads between concurrent threads.
+
+### 5. Transactional Two-Phase Slot Updates
+When reordering multiple appointments within a single `@Transactional` boundary, updating start times directly can trigger transient unique-constraint collisions on `(doctorId, startTime)`. To avoid this, updates execute in two flushed phases:
+1. **Park:** Moved appointments are temporarily shifted to a far-future offset and flushed to the database.
+2. **Commit Final Times:** Final optimized timestamps are written and flushed cleanly.
+
+In-memory state (`waitlistMap` and live ETA tracking) is mutated only after the database transaction succeeds, ensuring consistency on rollback.
+
+---
+
+## 🚀 REST API Endpoints
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `POST` | `/api/appointments` | Create a new appointment (validates overlaps via AVL IntervalTree & DB Unique Index) |
-| `GET` | `/api/appointments` | Retrieve all active appointments |
-| `POST` | `/api/appointments/{id}/eta` | Report live ETA (delay/early arrival in `yyyy-MM-dd'T'HH:mm`) & trigger elastic optimization |
-| `POST` | `/api/appointments/waitlist` | Add patient to prioritized waitlist (`PriorityQueue`) by urgency level |
-| `DELETE` | `/api/appointments/{id}` | Cancel appointment & instantly auto-assign the highest-priority waitlisted patient |
+| `POST` | `/api/appointments` | Book a new appointment (validates overlaps via IntervalTree & DB constraint) |
+| `GET` | `/api/appointments` | Retrieve all scheduled appointments |
+| `POST` | `/api/appointments/{id}/eta` | Report a patient's live ETA (early or delayed) and re-optimize the window |
+| `POST` | `/api/appointments/waitlist` | Add a patient to a doctor's prioritized waitlist |
+| `DELETE` | `/api/appointments/{id}` | Cancel an appointment and auto-assign the slot to the top waitlisted patient |
 
 ---
 
-## 🧪 Comprehensive Test Suite (36 Tests)
-The system includes comprehensive automated test coverage validating algorithms, concurrency boundaries, and clinical scenarios:
-- **Core Edge Cases:** Multi-delay cascading, early check-in gap fitting, and zero-penalty punctuality shields.
-- **Concurrency & TOCTOU:** High-throughput multi-threaded race condition tests asserting thread safety and lock isolation.
-- **Data Structure Invariants:** Rigorous AVL rotation checks and priority heap monotonic validations.
+## 🧪 Testing
+
+The project includes 36 automated tests covering scheduling edge cases, AVL tree rotations, waitlist priority ordering, and multi-threaded concurrency scenarios.
 
 ```bash
-# Run all 36 test scenarios locally:
 ./mvnw test
